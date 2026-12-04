@@ -105,8 +105,8 @@ def render_review_queue():
             cid = r["compatibility_id"]
             url = st.text_input("Source URL (https://, the page you checked)", key=f"url{cid}")
             checked = st.date_input("Date you checked it", key=f"date{cid}", value=None)
-            st.caption("Verify only with a Samsung-controlled page (samsung.com, samsungparts.com) "
-                       "or your brother's physical measurement, and say which in the URL or notes.")
+            st.caption("The source must be an https:// link. Use a Samsung-controlled page "
+                       "(samsung.com, samsungparts.com), or a link to a measurement sheet or photo of a real part.")
             c1, c2, _ = st.columns([1, 1, 4])
             if c1.button("Verify", key=f"v{cid}"):
                 try:
