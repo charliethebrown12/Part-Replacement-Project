@@ -1,0 +1,20 @@
+# secrets
+.env
+.streamlit/secrets.toml
+*.pem
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# local postgres data
+pgdata/
+*.pgdata/
+postgres-data/
+# large demo artifacts (optional)
+demo_recording.mp4
+.neon
+.env.local
+.pytest_cache/
+*.log
+*.pid
