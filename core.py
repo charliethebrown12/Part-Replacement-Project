@@ -6,6 +6,8 @@ from datetime import date
 import psycopg2
 import psycopg2.extras
 
+import auth
+
 def _database_url() -> str:
     """Env var first, then Streamlit secrets (if running under Streamlit), then local default."""
     url = os.getenv("DATABASE_URL")
@@ -86,23 +88,34 @@ def pending_rows() -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def set_status(compatibility_id: int, status: str,
-               source_url: str | None = None, date_checked: date | None = None) -> None:
-    """Verify or reject a row. Verifying requires the proof: an https source URL and a date."""
+def set_status(compatibility_id: int, status: str, *, reviewed_by: str,
+               source_url: str | None = None, date_checked: date | None = None,
+               physical_measurement: bool = False) -> None:
+    """Verify or reject a row and record who did it.
+
+    Verifying needs: an https:// source URL, the date checked, and either a Samsung-controlled
+    source (samsung.com / samsungparts.com) or physical_measurement=True for any other https link.
+    """
     if status not in ("HUMAN_VERIFIED", "REJECTED"):
         raise ValueError(status)
+    if not reviewed_by or not reviewed_by.strip():
+        raise ValueError("Sign in before changing a row.")
     if status == "HUMAN_VERIFIED":
         if not source_url or not source_url.strip().lower().startswith("https://"):
             raise ValueError("Verifying a row needs an https:// source URL.")
         if date_checked is None:
             raise ValueError("Verifying a row needs the date you checked it.")
         source_url = source_url.strip()
+        if not auth.is_samsung_source(source_url) and not physical_measurement:
+            raise ValueError("This source is not samsung.com or samsungparts.com. "
+                             "Tick 'physical measurement' only if it shows a real part you measured.")
     with closing(connect()) as conn, conn.cursor() as cur:
         cur.execute(
-            "UPDATE part_compatibility SET verification_status = %s, "
-            "source_url = COALESCE(%s, source_url), date_checked = COALESCE(%s, date_checked) "
-            "WHERE compatibility_id = %s",
-            (status, source_url, date_checked, compatibility_id))
+            "UPDATE part_compatibility SET verification_status = %s, reviewed_by = %s, "
+            "source_url = COALESCE(%s, source_url), date_checked = COALESCE(%s, date_checked), "
+            "physical_measurement = %s WHERE compatibility_id = %s",
+            (status, reviewed_by.strip(), source_url, date_checked,
+             bool(physical_measurement) if status == "HUMAN_VERIFIED" else False, compatibility_id))
         conn.commit()
 
 
