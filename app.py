@@ -2,13 +2,15 @@
 
 Pages
   Find a part   - customer search by model or OEM part number (logged)
-  Review queue - admin only: verify or reject AI-extracted fitment rows
+  Review queue - reviewers only: verify or reject AI-extracted fitment rows
+  Dimensions   - reviewers only: record measurements of Samsung parts and our knobs
   Pilot metrics - search volume, no-match demand, review backlog
 
 Review queue: individual logins from [REVIEWERS] in secrets, or ADMIN_PASSWORD as a shared fallback.
 Run on localhost only until real authentication is added.
 """
 import os
+from datetime import date
 
 import pandas as pd
 import streamlit as st
@@ -19,7 +21,7 @@ import core
 st.set_page_config(page_title="AppliancePartMatch", page_icon=None, layout="wide")
 
 st.sidebar.title("AppliancePartMatch")
-PAGES = ["Find a part", "Review queue", "Pilot metrics"]
+PAGES = ["Find a part", "Review queue", "Dimensions", "Pilot metrics"]
 page = st.sidebar.radio("Page", PAGES)
 
 
@@ -96,25 +98,32 @@ def _sign_in_form(admin_pw_fallback: str | None) -> None:
     st.error("Wrong name or password.")
 
 
-def render_review_queue():
-    st.header("Fitment review queue")
+def _require_reviewer() -> str | None:
+    """Sign-in gate shared by the gated pages. Returns the signed-in reviewer's name, or None."""
     reviewers_configured = "REVIEWERS" in st.secrets
     admin_pw = os.getenv("ADMIN_PASSWORD") or st.secrets.get("ADMIN_PASSWORD")
     if not reviewers_configured and not admin_pw:
         st.error("Add a [REVIEWERS] table or ADMIN_PASSWORD to your secrets to use this page.")
-        return
+        return None
     if not st.session_state.get("reviewer"):
         _sign_in_form(admin_pw)
-        return
-
+        return None
     reviewer = st.session_state["reviewer"]
     top_l, top_r = st.columns([4, 1])
     top_l.caption(f"Signed in as **{reviewer}**")
-    if top_r.button("Sign out"):
+    if top_r.button("Sign out", key="signout"):
         st.session_state.pop("reviewer", None)
         st.rerun()
     if reviewer == "shared-admin":
         st.warning("Shared password in use. Add [REVIEWERS] to secrets for individual logins.")
+    return reviewer
+
+
+def render_review_queue():
+    st.header("Fitment review queue")
+    reviewer = _require_reviewer()
+    if not reviewer:
+        return
 
     rows = core.pending_rows()
     st.write(f"{len(rows)} AI-extracted row(s) waiting. Verify only after checking the source yourself.")
@@ -147,6 +156,97 @@ def render_review_queue():
                 st.rerun()
 
 
+# ---------------------------------------------------------------- Dimensions
+def render_dimensions():
+    st.header("Dimensions")
+    reviewer = _require_reviewer()
+    if not reviewer:
+        return
+    st.write("Record each measurement as its own reading. Enter the same measurement two or three times "
+             "and the page averages them. Measure the real Samsung part first, then our knob.")
+    st.info("CAD design values are targets, not proof of fit. Only readings measured on a real part count "
+            "toward the comparison table.")
+
+    try:
+        parts = core.dimension_parts()
+    except Exception as exc:
+        st.error("The parts database is unavailable right now.")
+        print("DB error:", exc)
+        return
+    if not parts["OEM"] or not parts["AFTERMARKET"]:
+        st.warning("No parts in the database yet.")
+        return
+
+    # ---- add a reading (the part pickers sit outside the form so the part list updates live)
+    st.subheader("Add a reading")
+    c1, c2 = st.columns(2)
+    kind_label = c1.selectbox("Which part did you measure?", ["Samsung (OEM) part", "Our knob (APM SKU)"])
+    kind = "OEM" if kind_label.startswith("Samsung") else "AFTERMARKET"
+    part = c2.selectbox("Part", parts[kind], format_func=lambda x: x["label"], key=f"part_{kind}")
+    measurement = st.selectbox("What did you measure?", list(core.MEASUREMENTS),
+                               format_func=core.MEASUREMENTS.get)
+    with st.form("add_dimension", clear_on_submit=True):
+        v1, v2, v3 = st.columns([2, 1, 2])
+        value = v1.number_input("Value", min_value=0.0, step=0.01, format="%.3f")
+        unit = v2.selectbox("Unit", ["mm", "in"])
+        basis = v3.selectbox("This is", list(core.BASES), format_func=core.BASES.get)
+        d1, d2 = st.columns(2)
+        measured_on = d1.date_input("Date measured", value=date.today())
+        url = d2.text_input("Link to photo or sheet (optional, https://)")
+        notes = st.text_area("Notes (tool used, which part of the shaft, anything odd)", height=70)
+        saved = st.form_submit_button("Save reading")
+    if saved:
+        try:
+            mm = core.add_dimension(kind, part["id"], measurement, value, unit, basis,
+                                    measured_by=reviewer, date_measured=measured_on,
+                                    source_url=url, notes=notes)
+            st.success(f"Saved {mm:.3f} mm for {part['label']}.")
+        except ValueError as exc:
+            st.error(str(exc))
+
+    # ---- compare OEM vs ours
+    st.subheader("Compare the Samsung part with our knob")
+    p1, p2 = st.columns(2)
+    oem = p1.selectbox("Samsung (OEM) part", parts["OEM"], format_func=lambda x: x["label"], key="cmp_oem")
+    ours = p2.selectbox("Our knob", parts["AFTERMARKET"], format_func=lambda x: x["label"], key="cmp_ours")
+    oem_rows = core.list_dimensions("OEM", oem["id"])
+    our_rows = core.list_dimensions("AFTERMARKET", ours["id"])
+    table = core.compare_dimensions(oem_rows, our_rows)
+    if table:
+        st.dataframe(pd.DataFrame(table), hide_index=True)
+        st.caption("Difference = our average minus the Samsung average. A gap of a few hundredths of a mm "
+                   "may matter for a press fit; decide the tolerance with your machinist.")
+    else:
+        st.write("No readings yet for these two parts.")
+
+    # ---- all readings
+    st.subheader("All readings")
+    for label, kind_key, part_row, rows in (
+            (f"Samsung part {oem['label']}", "OEM", oem, oem_rows),
+            (f"Our knob {ours['label']}", "AFTERMARKET", ours, our_rows)):
+        st.markdown(f"**{label}**")
+        if not rows:
+            st.caption("No readings.")
+            continue
+        for r in rows:
+            cols = st.columns([3, 1, 2, 2, 1])
+            cols[0].write(f"{core.MEASUREMENTS[r['measurement']]}"
+                          + (f"  \n_{r['notes']}_" if r["notes"] else ""))
+            cols[1].write(f"{float(r['value_mm']):.3f} mm")
+            cols[2].write(core.BASES[r["basis"]].split(" (")[0])
+            cols[3].write(f"{r['measured_by']}, {r['date_measured']}")
+            with cols[4]:
+                if r["source_url"]:
+                    st.link_button("Link", r["source_url"])
+                if r["measured_by"] == reviewer and st.button("Delete", key=f"del{r['dimension_id']}"):
+                    core.delete_dimension(r["dimension_id"], deleted_by=reviewer)
+                    st.rerun()
+        df = pd.DataFrame(rows).drop(columns=["dimension_id", "created_at"])
+        st.download_button(f"Download {part_row['label']} readings (CSV)", df.to_csv(index=False),
+                           file_name=f"dimensions_{part_row['label']}.csv", mime="text/csv",
+                           key=f"dl_{kind_key}")
+
+
 # ---------------------------------------------------------------- Metrics
 def render_metrics():
     st.header("Pilot metrics")
@@ -177,5 +277,7 @@ if page == "Find a part":
     render_find_a_part()
 elif page == "Review queue":
     render_review_queue()
+elif page == "Dimensions":
+    render_dimensions()
 else:
     render_metrics()

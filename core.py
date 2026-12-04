@@ -137,3 +137,125 @@ def metrics() -> dict:
             GROUP BY normalized_query ORDER BY searches DESC, normalized_query LIMIT 20""")
         m["no_match_queries"] = [dict(r) for r in cur.fetchall()]
     return m
+
+
+# ---------------------------------------------------------------- Dimensions
+MEASUREMENTS = {
+    "SHAFT_ROUND_DIAMETER": "Shaft: round diameter",
+    "SHAFT_FLAT_WIDTH": "Shaft: width across the flats (D-flat)",
+    "SHAFT_LENGTH": "Shaft: length",
+    "SOCKET_DIAMETER": "Knob socket: inside diameter",
+    "SOCKET_DEPTH": "Knob socket: depth",
+    "SET_SCREW_DISTANCE": "Set-screw: distance from top face",
+    "OVERALL_HEIGHT": "Knob: overall height",
+    "BASE_DIAMETER": "Knob: base diameter",
+    "OTHER": "Other (explain in notes)",
+}
+BASES = {
+    "PHYSICAL_MEASUREMENT": "Measured on a real part",
+    "CAD_DESIGN": "CAD design value (a target, not proof of fit)",
+}
+MM_PER_INCH = 25.4
+
+
+def dimension_parts() -> dict:
+    """OEM parts and our SKUs that readings can be attached to."""
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        # Canonical parts only: alias numbers (superseded rows like AP5917439) are not separate parts.
+        cur.execute("SELECT oem_part_id AS id, part_number AS label FROM oem_parts "
+                    "WHERE superseded_by_id IS NULL ORDER BY part_number")
+        oem = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT aftermarket_part_id AS id, sku AS label FROM aftermarket_parts ORDER BY sku")
+        ours = [dict(r) for r in cur.fetchall()]
+    return {"OEM": oem, "AFTERMARKET": ours}
+
+
+def add_dimension(kind: str, part_id: int, measurement: str, value: float, unit: str, basis: str,
+                  *, measured_by: str, date_measured: date,
+                  source_url: str | None = None, notes: str | None = None) -> float:
+    """Save one reading. Returns the value stored in millimetres."""
+    if kind not in ("OEM", "AFTERMARKET"):
+        raise ValueError("Choose an OEM part or one of our SKUs.")
+    if measurement not in MEASUREMENTS:
+        raise ValueError("Choose what was measured.")
+    if basis not in BASES:
+        raise ValueError("Say whether this is a measurement or a CAD value.")
+    if unit not in ("mm", "in"):
+        raise ValueError("Unit must be mm or in.")
+    if not measured_by or not measured_by.strip():
+        raise ValueError("Sign in before saving a reading.")
+    if date_measured is None or date_measured > date.today():
+        raise ValueError("Enter the date of the measurement (not in the future).")
+    if value is None or value <= 0:
+        raise ValueError("Enter a value greater than zero.")
+    value_mm = round(float(value) * (MM_PER_INCH if unit == "in" else 1.0), 3)
+    if not 0.1 <= value_mm <= 500:
+        raise ValueError(f"{value_mm} mm is outside the expected range (0.1 to 500 mm). Check the unit.")
+    source_url = (source_url or "").strip() or None
+    if source_url and not source_url.lower().startswith("https://"):
+        raise ValueError("The photo or sheet link must start with https://")
+    if measurement == "OTHER" and not (notes and notes.strip()):
+        raise ValueError("Explain what 'Other' is in the notes.")
+    column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
+    with closing(connect()) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"INSERT INTO part_dimensions ({column}, measurement, value_mm, basis, source_url, notes, "
+            "measured_by, date_measured) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (part_id, measurement, value_mm, basis, source_url, (notes or "").strip() or None,
+             measured_by.strip(), date_measured))
+        conn.commit()
+    return value_mm
+
+
+def delete_dimension(dimension_id: int, *, deleted_by: str) -> bool:
+    """Remove a reading. Only the person who entered it can delete it."""
+    if not deleted_by or not deleted_by.strip():
+        raise ValueError("Sign in first.")
+    with closing(connect()) as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM part_dimensions WHERE dimension_id = %s AND measured_by = %s",
+                    (dimension_id, deleted_by.strip()))
+        deleted = cur.rowcount == 1
+        conn.commit()
+    return deleted
+
+
+def list_dimensions(kind: str, part_id: int) -> list[dict]:
+    column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            f"SELECT dimension_id, measurement, value_mm, basis, source_url, notes, measured_by, "
+            f"date_measured, created_at FROM part_dimensions WHERE {column} = %s "
+            "ORDER BY measurement, date_measured DESC, dimension_id DESC", (part_id,))
+        return [dict(r) for r in cur.fetchall()]
+
+
+def compare_dimensions(oem_rows: list[dict], our_rows: list[dict]) -> list[dict]:
+    """One line per measurement: average physical reading on the OEM part vs. on ours, and the gap.
+
+    CAD design values are shown separately and never counted as a physical match.
+    """
+    def physical(rows, key):
+        return [float(r["value_mm"]) for r in rows
+                if r["measurement"] == key and r["basis"] == "PHYSICAL_MEASUREMENT"]
+
+    def cad(rows, key):
+        return [float(r["value_mm"]) for r in rows
+                if r["measurement"] == key and r["basis"] == "CAD_DESIGN"]
+
+    def avg(values):
+        return round(sum(values) / len(values), 3) if values else None
+
+    out = []
+    for key, label in MEASUREMENTS.items():
+        o, a, c = physical(oem_rows, key), physical(our_rows, key), cad(our_rows, key)
+        if not (o or a or c):
+            continue
+        o_avg, a_avg = avg(o), avg(a)
+        out.append({
+            "Measurement": label,
+            "OEM readings": len(o), "OEM avg (mm)": o_avg,
+            "Ours measured": len(a), "Ours avg (mm)": a_avg,
+            "Difference (mm)": round(a_avg - o_avg, 3) if o_avg is not None and a_avg is not None else None,
+            "Our CAD value (mm)": avg(c),
+        })
+    return out

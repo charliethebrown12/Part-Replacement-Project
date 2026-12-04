@@ -10,6 +10,7 @@
 
 DROP VIEW  IF EXISTS oem_canonical CASCADE;
 DROP TABLE IF EXISTS search_log         CASCADE;
+DROP TABLE IF EXISTS part_dimensions    CASCADE;
 DROP TABLE IF EXISTS part_compatibility CASCADE;
 DROP TABLE IF EXISTS aftermarket_parts  CASCADE;
 DROP TABLE IF EXISTS oem_parts          CASCADE;
@@ -61,6 +62,10 @@ CREATE TABLE part_compatibility (
         CHECK (verification_status IN ('AI_EXTRACTED', 'HUMAN_VERIFIED', 'REJECTED')),
     source_type         VARCHAR(50),              -- 'Repair Forum', 'Service Manual', ...
     source_excerpt      TEXT,
+    source_url          TEXT,                     -- migration 002: page or sheet that proves the fit
+    date_checked        DATE,                     -- migration 002
+    reviewed_by         TEXT,                     -- migration 003: reviewer who verified/rejected
+    physical_measurement BOOLEAN NOT NULL DEFAULT FALSE,  -- migration 003
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (appliance_id, oem_part_id, aftermarket_part_id)
 );
@@ -95,6 +100,28 @@ WHERE superseded_by_id IS NULL;
 
 -- 5. Search log: every customer search. Zero-result searches are the
 --    demand signal for which fitment data to add next.
+-- Measurements of OEM and aftermarket parts (migration 004)
+CREATE TABLE part_dimensions (
+    dimension_id        SERIAL PRIMARY KEY,
+    oem_part_id         INT REFERENCES oem_parts(oem_part_id)                 ON DELETE CASCADE,
+    aftermarket_part_id INT REFERENCES aftermarket_parts(aftermarket_part_id) ON DELETE CASCADE,
+    measurement         VARCHAR(30)  NOT NULL CHECK (measurement IN (
+        'SHAFT_ROUND_DIAMETER', 'SHAFT_FLAT_WIDTH', 'SHAFT_LENGTH',
+        'SOCKET_DIAMETER', 'SOCKET_DEPTH', 'SET_SCREW_DISTANCE',
+        'OVERALL_HEIGHT', 'BASE_DIAMETER', 'OTHER')),
+    value_mm            NUMERIC(8,3) NOT NULL CHECK (value_mm > 0 AND value_mm < 1000),
+    basis               VARCHAR(25)  NOT NULL CHECK (basis IN ('PHYSICAL_MEASUREMENT', 'CAD_DESIGN')),
+    source_url          TEXT CHECK (source_url IS NULL OR source_url LIKE 'https://%'),
+    notes               TEXT,
+    measured_by         TEXT         NOT NULL,
+    date_measured       DATE         NOT NULL,
+    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((oem_part_id IS NOT NULL)::int + (aftermarket_part_id IS NOT NULL)::int = 1)
+);
+
+CREATE INDEX idx_part_dimensions_oem ON part_dimensions (oem_part_id);
+CREATE INDEX idx_part_dimensions_aftermarket ON part_dimensions (aftermarket_part_id);
+
 CREATE TABLE search_log (
     search_id        SERIAL PRIMARY KEY,
     query_text       VARCHAR(100) NOT NULL,
