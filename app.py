@@ -102,12 +102,20 @@ def render_review_queue():
             st.write(f"**{r['model_number']}** -> OEM **{r['oem_part']}** -> our SKU **{r['sku']}**")
             st.caption(f"Confidence {r['confidence_score']} | Source: {r['source_type']}")
             st.text(r["source_excerpt"] or "(no excerpt)")
+            cid = r["compatibility_id"]
+            url = st.text_input("Source URL (https://, the page you checked)", key=f"url{cid}")
+            checked = st.date_input("Date you checked it", key=f"date{cid}", value=None)
+            st.caption("Verify only with a Samsung-controlled page (samsung.com, samsungparts.com) "
+                       "or your brother's physical measurement, and say which in the URL or notes.")
             c1, c2, _ = st.columns([1, 1, 4])
-            if c1.button("Verify", key=f"v{r['compatibility_id']}"):
-                core.set_status(r["compatibility_id"], "HUMAN_VERIFIED")
-                st.rerun()
-            if c2.button("Reject", key=f"r{r['compatibility_id']}"):
-                core.set_status(r["compatibility_id"], "REJECTED")
+            if c1.button("Verify", key=f"v{cid}"):
+                try:
+                    core.set_status(cid, "HUMAN_VERIFIED", source_url=url, date_checked=checked)
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+            if c2.button("Reject", key=f"r{cid}"):
+                core.set_status(cid, "REJECTED")
                 st.rerun()
 
 

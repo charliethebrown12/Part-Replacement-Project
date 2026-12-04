@@ -1,6 +1,7 @@
 """Database logic shared by the web app (app.py) and the CLI (lookup.py)."""
 import os
 from contextlib import closing
+from datetime import date
 
 import psycopg2
 import psycopg2.extras
@@ -85,12 +86,23 @@ def pending_rows() -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def set_status(compatibility_id: int, status: str) -> None:
+def set_status(compatibility_id: int, status: str,
+               source_url: str | None = None, date_checked: date | None = None) -> None:
+    """Verify or reject a row. Verifying requires the proof: an https source URL and a date."""
     if status not in ("HUMAN_VERIFIED", "REJECTED"):
         raise ValueError(status)
+    if status == "HUMAN_VERIFIED":
+        if not source_url or not source_url.strip().lower().startswith("https://"):
+            raise ValueError("Verifying a row needs an https:// source URL.")
+        if date_checked is None:
+            raise ValueError("Verifying a row needs the date you checked it.")
+        source_url = source_url.strip()
     with closing(connect()) as conn, conn.cursor() as cur:
-        cur.execute("UPDATE part_compatibility SET verification_status = %s WHERE compatibility_id = %s",
-                    (status, compatibility_id))
+        cur.execute(
+            "UPDATE part_compatibility SET verification_status = %s, "
+            "source_url = COALESCE(%s, source_url), date_checked = COALESCE(%s, date_checked) "
+            "WHERE compatibility_id = %s",
+            (status, source_url, date_checked, compatibility_id))
         conn.commit()
 
 
