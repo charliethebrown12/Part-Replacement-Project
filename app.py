@@ -53,7 +53,8 @@ def render_find_a_part():
             left, right = st.columns([3, 1])
             with left:
                 st.subheader(f"{r['sku']}: {r['title']}")
-                st.write(f"Fits **{r['brand']} {r['model_number']}**. "
+                verb = "Fits" if r["verification_status"] == "HUMAN_VERIFIED" else "Listed to fit"
+                st.write(f"{verb} **{r['brand']} {r['model_number']}**. "
                          f"Replaces OEM part **{r['canonical_oem']}**"
                          + (f" (you searched {r['matched_oem']})" if r["matched_oem"] != r["canonical_oem"] else "")
                          + ".")
