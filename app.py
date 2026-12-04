@@ -157,6 +157,18 @@ def render_review_queue():
 
 
 # ---------------------------------------------------------------- Dimensions
+def _reviewer_db_error(exc: Exception) -> None:
+    """Friendly message for everyone; signed-in reviewers also see the error type, with secrets removed."""
+    import re
+    st.error("The parts database is unavailable right now.")
+    text = str(exc).splitlines()[0] if str(exc) else ""
+    text = re.sub(r"postgres(ql)?://\S+", "<url>", text)
+    text = re.sub(r'"[^"]*"', '"<redacted>"', text)
+    text = re.sub(r"\b\d{1,3}(\.\d{1,3}){3}\b", "<ip>", text)
+    st.caption(f"Details for reviewers: {type(exc).__name__}: {text[:240]}")
+    print("DB error:", exc)
+
+
 def render_dimensions():
     st.header("Dimensions")
     reviewer = _require_reviewer()
@@ -170,8 +182,7 @@ def render_dimensions():
     try:
         parts = core.dimension_parts()
     except Exception as exc:
-        st.error("The parts database is unavailable right now.")
-        print("DB error:", exc)
+        _reviewer_db_error(exc)
         return
     if not parts["OEM"] or not parts["AFTERMARKET"]:
         st.warning("No parts in the database yet.")
