@@ -18,3 +18,5 @@ demo_recording.mp4
 .pytest_cache/
 *.log
 *.pid
+
+.agents/
