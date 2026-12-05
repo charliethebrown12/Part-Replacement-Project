@@ -177,7 +177,8 @@ def render_dimensions():
     st.write("Record each measurement as its own reading. Enter the same measurement two or three times "
              "and the page averages them. Measure the real Samsung part first, then our knob.")
     st.info("CAD design values are targets, not proof of fit. Only readings measured on a real part count "
-            "toward the comparison table.")
+            "toward the comparison table. SolidWorks .slddrw files are stored as evidence only — "
+            "export a PNG of the drawing sheet if you want to see the dimensions on this page.")
 
     try:
         parts = core.dimension_parts()
@@ -188,12 +189,72 @@ def render_dimensions():
         st.warning("No parts in the database yet.")
         return
 
-    # ---- add a reading (the part pickers sit outside the form so the part list updates live)
-    st.subheader("Add a reading")
+    # Part pickers shared by upload + readings
     c1, c2 = st.columns(2)
-    kind_label = c1.selectbox("Which part did you measure?", ["Samsung (OEM) part", "Our knob (APM SKU)"])
+    kind_label = c1.selectbox("Which part?", ["Samsung (OEM) part", "Our knob (APM SKU)"])
     kind = "OEM" if kind_label.startswith("Samsung") else "AFTERMARKET"
     part = c2.selectbox("Part", parts[kind], format_func=lambda x: x["label"], key=f"part_{kind}")
+
+    # ---- drawings / PNG upload
+    st.subheader("Drawing or PNG")
+    st.caption("Preferred: File → Save As → PNG (or PDF) of the SolidWorks drawing sheet with dimensions. "
+               "You can also upload the .slddrw / .sldprt file, but it will not preview here.")
+    up = st.file_uploader(
+        "Upload drawing",
+        type=["png", "jpg", "jpeg", "webp", "pdf", "slddrw", "sldprt", "sldasm"],
+        key=f"upload_{kind}_{part['id']}")
+    up_notes = st.text_input("Notes for this file (optional)", key=f"upnotes_{kind}_{part['id']}")
+    if st.button("Save upload", key=f"saveup_{kind}_{part['id']}"):
+        if not up:
+            st.error("Choose a file first.")
+        else:
+            try:
+                did = core.add_drawing(
+                    kind, part["id"], filename=up.name, data=up.getvalue(),
+                    mime_type=up.type, uploaded_by=reviewer, notes=up_notes)
+                st.success(f"Saved drawing #{did}: {up.name}")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+            except Exception as exc:
+                _reviewer_db_error(exc)
+                return
+
+    try:
+        drawings = core.list_drawings(kind, part["id"])
+    except Exception as exc:
+        _reviewer_db_error(exc)
+        return
+
+    selected_drawing_id = None
+    if drawings:
+        labels = {d["drawing_id"]: f"#{d['drawing_id']} {d['filename']} "
+                                   f"({d['byte_size'] // 1024} KB, {d['uploaded_by']})"
+                  for d in drawings}
+        pick = st.selectbox("Use this drawing with new readings",
+                            ["(none)"] + list(labels.values()), key=f"dpick_{kind}_{part['id']}")
+        if pick != "(none)":
+            selected_drawing_id = next(i for i, lab in labels.items() if lab == pick)
+            blob = core.get_drawing(selected_drawing_id)
+            if blob and blob["mime_type"].startswith("image/"):
+                st.image(bytes(blob["file_bytes"]), caption=blob["filename"], use_container_width=True)
+            elif blob:
+                st.download_button(
+                    f"Download {blob['filename']}",
+                    data=bytes(blob["file_bytes"]),
+                    file_name=blob["filename"],
+                    mime=blob["mime_type"],
+                    key=f"dldraw_{selected_drawing_id}")
+                st.caption("This file type does not preview in the browser. Open it in SolidWorks or a PDF viewer.")
+            if blob and blob["uploaded_by"] == reviewer:
+                if st.button("Delete this drawing", key=f"deldraw_{selected_drawing_id}"):
+                    core.delete_drawing(selected_drawing_id, deleted_by=reviewer)
+                    st.rerun()
+    else:
+        st.caption("No drawings uploaded for this part yet.")
+
+    # ---- add a reading
+    st.subheader("Add a reading")
     measurement = st.selectbox("What did you measure?", list(core.MEASUREMENTS),
                                format_func=core.MEASUREMENTS.get)
     with st.form("add_dimension", clear_on_submit=True):
@@ -205,12 +266,14 @@ def render_dimensions():
         measured_on = d1.date_input("Date measured", value=date.today())
         url = d2.text_input("Link to photo or sheet (optional, https://)")
         notes = st.text_area("Notes (tool used, which part of the shaft, anything odd)", height=70)
+        if selected_drawing_id:
+            st.caption(f"Will attach drawing #{selected_drawing_id} to this reading.")
         saved = st.form_submit_button("Save reading")
     if saved:
         try:
             mm = core.add_dimension(kind, part["id"], measurement, value, unit, basis,
                                     measured_by=reviewer, date_measured=measured_on,
-                                    source_url=url, notes=notes)
+                                    source_url=url, notes=notes, drawing_id=selected_drawing_id)
             st.success(f"Saved {mm:.3f} mm for {part['label']}.")
         except ValueError as exc:
             st.error(str(exc))
@@ -241,18 +304,27 @@ def render_dimensions():
             continue
         for r in rows:
             cols = st.columns([3, 1, 2, 2, 1])
+            drawing_note = f"  \n_drawing: {r['drawing_filename']}_" if r.get("drawing_filename") else ""
             cols[0].write(f"{core.MEASUREMENTS[r['measurement']]}"
-                          + (f"  \n_{r['notes']}_" if r["notes"] else ""))
+                          + (f"  \n_{r['notes']}_" if r["notes"] else "")
+                          + drawing_note)
             cols[1].write(f"{float(r['value_mm']):.3f} mm")
             cols[2].write(core.BASES[r["basis"]].split(" (")[0])
             cols[3].write(f"{r['measured_by']}, {r['date_measured']}")
             with cols[4]:
                 if r["source_url"]:
                     st.link_button("Link", r["source_url"])
+                if r.get("drawing_id"):
+                    blob = core.get_drawing(r["drawing_id"])
+                    if blob:
+                        st.download_button(
+                            "Drawing", data=bytes(blob["file_bytes"]),
+                            file_name=blob["filename"], mime=blob["mime_type"],
+                            key=f"dldim_{r['dimension_id']}")
                 if r["measured_by"] == reviewer and st.button("Delete", key=f"del{r['dimension_id']}"):
                     core.delete_dimension(r["dimension_id"], deleted_by=reviewer)
                     st.rerun()
-        df = pd.DataFrame(rows).drop(columns=["dimension_id", "created_at"])
+        df = pd.DataFrame(rows).drop(columns=["dimension_id", "created_at"], errors="ignore")
         st.download_button(f"Download {part_row['label']} readings (CSV)", df.to_csv(index=False),
                            file_name=f"dimensions_{part_row['label']}.csv", mime="text/csv",
                            key=f"dl_{kind_key}")

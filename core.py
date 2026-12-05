@@ -172,7 +172,8 @@ def dimension_parts() -> dict:
 
 def add_dimension(kind: str, part_id: int, measurement: str, value: float, unit: str, basis: str,
                   *, measured_by: str, date_measured: date,
-                  source_url: str | None = None, notes: str | None = None) -> float:
+                  source_url: str | None = None, notes: str | None = None,
+                  drawing_id: int | None = None) -> float:
     """Save one reading. Returns the value stored in millimetres."""
     if kind not in ("OEM", "AFTERMARKET"):
         raise ValueError("Choose an OEM part or one of our SKUs.")
@@ -196,12 +197,20 @@ def add_dimension(kind: str, part_id: int, measurement: str, value: float, unit:
         raise ValueError("The photo or sheet link must start with https://")
     if measurement == "OTHER" and not (notes and notes.strip()):
         raise ValueError("Explain what 'Other' is in the notes.")
+    if drawing_id is not None:
+        drawing_id = int(drawing_id)
     column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
     with closing(connect()) as conn, conn.cursor() as cur:
+        if drawing_id is not None:
+            cur.execute(
+                f"SELECT 1 FROM part_drawings WHERE drawing_id = %s AND {column} = %s",
+                (drawing_id, part_id))
+            if cur.fetchone() is None:
+                raise ValueError("That drawing does not belong to the selected part.")
         cur.execute(
-            f"INSERT INTO part_dimensions ({column}, measurement, value_mm, basis, source_url, notes, "
-            "measured_by, date_measured) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (part_id, measurement, value_mm, basis, source_url, (notes or "").strip() or None,
+            f"INSERT INTO part_dimensions ({column}, drawing_id, measurement, value_mm, basis, source_url, notes, "
+            "measured_by, date_measured) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (part_id, drawing_id, measurement, value_mm, basis, source_url, (notes or "").strip() or None,
              measured_by.strip(), date_measured))
         conn.commit()
     return value_mm
@@ -223,10 +232,96 @@ def list_dimensions(kind: str, part_id: int) -> list[dict]:
     column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
     with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
-            f"SELECT dimension_id, measurement, value_mm, basis, source_url, notes, measured_by, "
-            f"date_measured, created_at FROM part_dimensions WHERE {column} = %s "
-            "ORDER BY measurement, date_measured DESC, dimension_id DESC", (part_id,))
+            f"SELECT d.dimension_id, d.measurement, d.value_mm, d.basis, d.source_url, d.notes, "
+            f"d.measured_by, d.date_measured, d.created_at, d.drawing_id, "
+            f"dr.filename AS drawing_filename "
+            f"FROM part_dimensions d "
+            f"LEFT JOIN part_drawings dr ON dr.drawing_id = d.drawing_id "
+            f"WHERE d.{column} = %s "
+            "ORDER BY d.measurement, d.date_measured DESC, d.dimension_id DESC", (part_id,))
         return [dict(r) for r in cur.fetchall()]
+
+
+
+
+DRAWING_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+DRAWING_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+    ".slddrw": "application/vnd.solidworks.drawing",
+    ".sldprt": "application/vnd.solidworks.part",
+    ".sldasm": "application/vnd.solidworks.assembly",
+}
+
+
+def _guess_mime(filename: str, reported: str | None) -> str:
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in DRAWING_MIME:
+        return DRAWING_MIME[ext]
+    if reported and reported.startswith(("image/", "application/pdf", "application/octet-stream")):
+        return reported
+    raise ValueError(
+        "Upload a PNG, JPEG, WebP, PDF, or a SolidWorks file (.slddrw / .sldprt / .sldasm).")
+
+
+def add_drawing(kind: str, part_id: int, *, filename: str, data: bytes, mime_type: str | None,
+                uploaded_by: str, notes: str | None = None) -> int:
+    """Store a drawing or PNG for a part. Returns drawing_id."""
+    if kind not in ("OEM", "AFTERMARKET"):
+        raise ValueError("Choose an OEM part or one of our SKUs.")
+    if not uploaded_by or not uploaded_by.strip():
+        raise ValueError("Sign in before uploading a drawing.")
+    if not filename or not filename.strip():
+        raise ValueError("The file needs a name.")
+    if not data:
+        raise ValueError("The file is empty.")
+    if len(data) > DRAWING_MAX_BYTES:
+        raise ValueError(f"File is too large ({len(data)} bytes). Max is 10 MB. Export a PNG of the sheet.")
+    mime = _guess_mime(filename.strip(), mime_type)
+    column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
+    with closing(connect()) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"INSERT INTO part_drawings ({column}, filename, mime_type, file_bytes, byte_size, "
+            "uploaded_by, notes) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING drawing_id",
+            (part_id, filename.strip(), mime, psycopg2.Binary(data), len(data),
+             uploaded_by.strip(), (notes or "").strip() or None))
+        drawing_id = cur.fetchone()[0]
+        conn.commit()
+    return drawing_id
+
+
+def list_drawings(kind: str, part_id: int) -> list[dict]:
+    column = "oem_part_id" if kind == "OEM" else "aftermarket_part_id"
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            f"SELECT drawing_id, filename, mime_type, byte_size, uploaded_by, notes, created_at "
+            f"FROM part_drawings WHERE {column} = %s ORDER BY created_at DESC, drawing_id DESC",
+            (part_id,))
+        return [dict(r) for r in cur.fetchall()]
+
+
+def get_drawing(drawing_id: int) -> dict | None:
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT drawing_id, filename, mime_type, file_bytes, byte_size, uploaded_by, notes, "
+            "created_at, oem_part_id, aftermarket_part_id "
+            "FROM part_drawings WHERE drawing_id = %s", (drawing_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def delete_drawing(drawing_id: int, *, deleted_by: str) -> bool:
+    if not deleted_by or not deleted_by.strip():
+        raise ValueError("Sign in first.")
+    with closing(connect()) as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM part_drawings WHERE drawing_id = %s AND uploaded_by = %s",
+                    (drawing_id, deleted_by.strip()))
+        deleted = cur.rowcount == 1
+        conn.commit()
+    return deleted
 
 
 def compare_dimensions(oem_rows: list[dict], our_rows: list[dict]) -> list[dict]:

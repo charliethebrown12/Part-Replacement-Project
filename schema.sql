@@ -11,6 +11,7 @@
 DROP VIEW  IF EXISTS oem_canonical CASCADE;
 DROP TABLE IF EXISTS search_log         CASCADE;
 DROP TABLE IF EXISTS part_dimensions    CASCADE;
+DROP TABLE IF EXISTS part_drawings      CASCADE;
 DROP TABLE IF EXISTS part_compatibility CASCADE;
 DROP TABLE IF EXISTS aftermarket_parts  CASCADE;
 DROP TABLE IF EXISTS oem_parts          CASCADE;
@@ -101,10 +102,28 @@ WHERE superseded_by_id IS NULL;
 -- 5. Search log: every customer search. Zero-result searches are the
 --    demand signal for which fitment data to add next.
 -- Measurements of OEM and aftermarket parts (migration 004)
+CREATE TABLE part_drawings (
+    drawing_id          SERIAL PRIMARY KEY,
+    oem_part_id         INT REFERENCES oem_parts(oem_part_id)                 ON DELETE CASCADE,
+    aftermarket_part_id INT REFERENCES aftermarket_parts(aftermarket_part_id) ON DELETE CASCADE,
+    filename            TEXT         NOT NULL,
+    mime_type           TEXT         NOT NULL,
+    file_bytes          BYTEA        NOT NULL,
+    byte_size           INT          NOT NULL CHECK (byte_size > 0 AND byte_size <= 10485760),
+    uploaded_by         TEXT         NOT NULL,
+    notes               TEXT,
+    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((oem_part_id IS NOT NULL)::int + (aftermarket_part_id IS NOT NULL)::int = 1)
+);
+
+CREATE INDEX idx_part_drawings_oem ON part_drawings (oem_part_id);
+CREATE INDEX idx_part_drawings_aftermarket ON part_drawings (aftermarket_part_id);
+
 CREATE TABLE part_dimensions (
     dimension_id        SERIAL PRIMARY KEY,
     oem_part_id         INT REFERENCES oem_parts(oem_part_id)                 ON DELETE CASCADE,
     aftermarket_part_id INT REFERENCES aftermarket_parts(aftermarket_part_id) ON DELETE CASCADE,
+    drawing_id          INT REFERENCES part_drawings(drawing_id)              ON DELETE SET NULL,
     measurement         VARCHAR(30)  NOT NULL CHECK (measurement IN (
         'SHAFT_ROUND_DIAMETER', 'SHAFT_FLAT_WIDTH', 'SHAFT_LENGTH',
         'SOCKET_DIAMETER', 'SOCKET_DEPTH', 'SET_SCREW_DISTANCE',
