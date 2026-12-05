@@ -49,3 +49,25 @@ pip install -r requirements.txt
 # export DATABASE_URL=postgresql://localhost/appliancepartmatch
 ADMIN_PASSWORD='your-password' streamlit run app.py --server.address localhost
 ```
+
+## 5. Customer vs staff UI
+The live app has two sidebar areas:
+- **Shop with us** — customer storefront (`Shop`, `Find a fit`)
+- **Staff tools** — Review queue, Dimensions, Pilot metrics (login required)
+
+## 6. Shopify (phase 1)
+Create a product in your Shopify admin for `APM-SS-473A`, then add to Streamlit secrets:
+
+```toml
+SHOPIFY_STORE_URL = "https://YOUR-STORE.myshopify.com"
+SHOPIFY_BUY_URL = "https://YOUR-STORE.myshopify.com/products/YOUR-PRODUCT-HANDLE"
+```
+
+Or map SKUs:
+
+```toml
+[SHOPIFY_PRODUCTS]
+APM-SS-473A = "https://YOUR-STORE.myshopify.com/products/YOUR-PRODUCT-HANDLE"
+```
+
+While `availability` is `COMING_SOON`, the storefront shows Coming soon (and a View on Shopify link if a URL is set). When you mark the part `AVAILABLE` and set a price, the **Buy with Shopify** button opens that URL for payment.

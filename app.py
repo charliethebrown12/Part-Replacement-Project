@@ -1,13 +1,13 @@
 """AppliancePartMatch web app.   Run:  streamlit run app.py
 
-Pages
-  Find a part   - customer search by model or OEM part number (logged)
-  Review queue - reviewers only: verify or reject AI-extracted fitment rows
-  Dimensions   - reviewers only: record measurements of Samsung parts and our knobs
-  Pilot metrics - search volume, no-match demand, review backlog
+Customer pages
+  Shop         - product storefront + Shopify checkout link when configured
+  Find a fit   - search by model or OEM part number (logged)
 
-Review queue: individual logins from [REVIEWERS] in secrets, or ADMIN_PASSWORD as a shared fallback.
-Run on localhost only until real authentication is added.
+Staff pages (after login)
+  Review queue, Dimensions, Pilot metrics
+
+Secrets: DATABASE_URL, [REVIEWERS] or ADMIN_PASSWORD, optional SHOPIFY_BUY_URL / [SHOPIFY_PRODUCTS].
 """
 import os
 from datetime import date
@@ -17,18 +17,107 @@ import streamlit as st
 
 import auth
 import core
+import shopify_store
+import theme
 
 st.set_page_config(page_title="AppliancePartMatch", page_icon=None, layout="wide")
+theme.apply()
 
-st.sidebar.title("AppliancePartMatch")
-PAGES = ["Find a part", "Review queue", "Dimensions", "Pilot metrics"]
-page = st.sidebar.radio("Page", PAGES)
+CUSTOMER_PAGES = ["Shop", "Find a fit"]
+STAFF_PAGES = ["Review queue", "Dimensions", "Pilot metrics"]
+
+# Area: customer storefront vs staff tools (staff pages stay behind login)
+if "nav_area" not in st.session_state:
+    st.session_state["nav_area"] = "customer"
+
+with st.sidebar:
+    st.markdown('<p class="apm-brand">AppliancePartMatch</p>', unsafe_allow_html=True)
+    st.markdown('<p class="apm-brand-sub">Metal replacement parts that fit</p>', unsafe_allow_html=True)
+    area = st.radio(
+        "Area",
+        ["Shop with us", "Staff tools"],
+        index=0 if st.session_state["nav_area"] == "customer" else 1,
+        label_visibility="collapsed",
+    )
+    st.session_state["nav_area"] = "customer" if area.startswith("Shop") else "staff"
+    st.divider()
+    if st.session_state["nav_area"] == "customer":
+        forced = st.session_state.pop("force_page", None)
+        if forced in CUSTOMER_PAGES:
+            st.session_state["cust_nav"] = forced
+        page = st.radio("Page", CUSTOMER_PAGES, key="cust_nav", label_visibility="collapsed")
+    else:
+        if st.session_state.get("reviewer"):
+            page = st.radio("Page", STAFF_PAGES, key="staff_nav", label_visibility="collapsed")
+        else:
+            page = "Staff login"
+            st.caption("Sign in to open the review queue, dimensions, and metrics.")
+
+
+def _buy_controls(sku: str, availability: str, price_usd) -> None:
+    """Shopify checkout when the part is for sale and a product URL is configured."""
+    buy = shopify_store.buy_url_for_sku(sku)
+    if availability == "AVAILABLE" and price_usd is not None and buy:
+        st.markdown(f'<span class="apm-badge buy">In stock · ${float(price_usd):.2f}</span>',
+                    unsafe_allow_html=True)
+        st.link_button("Buy with Shopify", buy, type="primary")
+    elif availability == "AVAILABLE" and price_usd is not None:
+        st.metric("Price", f"${float(price_usd):.2f}")
+        st.caption("Shopify checkout is not connected yet. Add SHOPIFY_BUY_URL in secrets.")
+    else:
+        st.markdown('<span class="apm-badge soon">Coming soon</span>', unsafe_allow_html=True)
+        if buy:
+            st.link_button("View on Shopify", buy)
+        else:
+            st.caption("Checkout opens here once the part is priced and linked to Shopify.")
+
+
+def render_shop():
+    st.markdown(
+        '<div class="apm-hero"><h1>Solid metal knobs<br>for ranges that still run.</h1>'
+        '<p class="lead">Check your model number, see whether our part is listed to fit, '
+        "then buy through Shopify when we open sales.</p></div>",
+        unsafe_allow_html=True,
+    )
+    try:
+        catalog = core.shop_catalog()
+    except Exception as exc:
+        st.error("The parts catalog is unavailable right now. Please try again later.")
+        print("DB error:", exc)
+        return
+    if not catalog:
+        st.warning("No parts in the catalog yet.")
+        return
+
+    for product in catalog:
+        st.markdown('<div class="apm-product">', unsafe_allow_html=True)
+        left, right = st.columns([3, 2])
+        with left:
+            st.markdown(f'<div class="sku">{product["sku"]}</div>', unsafe_allow_html=True)
+            st.markdown(f'<h2>{product["title"]}</h2>', unsafe_allow_html=True)
+            st.write(f"Material: **{product['material']}**")
+            st.caption("Replace the OEM plastic knob with a machined metal part. "
+                       "Confirm fit with Find a fit before you buy.")
+            if st.button("Check whether it fits my range", key=f"goto_fit_{product['sku']}"):
+                st.session_state["nav_area"] = "customer"
+                st.session_state["force_page"] = "Find a fit"
+                st.rerun()
+        with right:
+            _buy_controls(product["sku"], product["availability"], product.get("price_usd"))
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown(
+        '<div class="apm-foot">Fitment claims marked unverified are research leads, not guarantees. '
+        "Check the model sticker on your appliance. Payments are processed by Shopify when checkout is enabled.</div>",
+        unsafe_allow_html=True,
+    )
 
 
 # ---------------------------------------------------------------- Find a part
 def render_find_a_part():
-    st.header("Find a replacement part")
-    st.write("Enter your appliance model number (from the sticker) or an OEM part number.")
+    st.markdown('<div class="apm-hero"><h1>Find a fit</h1>'
+                '<p class="lead">Enter the model number from your appliance sticker, or an OEM part number.</p></div>',
+                unsafe_allow_html=True)
 
     with st.form("search"):
         q = st.text_input("Appliance model or OEM part number", placeholder="e.g. NX58J7750SS or DG64-00347A")
@@ -63,14 +152,12 @@ def render_find_a_part():
                          + ".")
                 st.caption(f"Material: {r['material']}  |  Evidence source: {r['source_type']}")
             with right:
-                if r.get("availability") == "AVAILABLE" and r.get("price_usd") is not None:
-                    st.metric("Price", f"${r['price_usd']:.2f}")
-                else:
-                    st.markdown("**Coming soon**")
+                _buy_controls(r["sku"], r.get("availability") or "COMING_SOON", r.get("price_usd"))
                 if r["verification_status"] == "HUMAN_VERIFIED":
-                    st.success("VERIFIED FIT")
+                    st.markdown('<span class="apm-badge ok">Verified fit</span>', unsafe_allow_html=True)
                 else:
-                    st.warning("UNVERIFIED: fit not yet confirmed by our team")
+                    st.markdown('<span class="apm-badge warn">Unverified</span>', unsafe_allow_html=True)
+                    st.caption("Listed from public sources; not yet confirmed by our team.")
     st.info("Check your model number on the appliance sticker before buying any part. "
             "Unverified matches are based on public sources and are not guaranteed.")
 
@@ -330,6 +417,16 @@ def render_dimensions():
                            key=f"dl_{kind_key}")
 
 
+
+def render_staff_login():
+    st.header("Staff tools")
+    st.write("Reviewers sign in here. Customers should use **Shop with us** in the sidebar.")
+    if _require_reviewer():
+        st.success("Signed in. Pick Review queue, Dimensions, or Pilot metrics in the sidebar.")
+        st.session_state["nav_area"] = "staff"
+        st.rerun()
+
+
 # ---------------------------------------------------------------- Metrics
 def render_metrics():
     st.header("Pilot metrics")
@@ -356,11 +453,17 @@ def render_metrics():
         st.write("No unmatched searches yet.")
 
 
-if page == "Find a part":
+if page == "Shop":
+    render_shop()
+elif page == "Find a fit":
     render_find_a_part()
+elif page == "Staff login":
+    render_staff_login()
 elif page == "Review queue":
     render_review_queue()
 elif page == "Dimensions":
     render_dimensions()
-else:
+elif page == "Pilot metrics":
     render_metrics()
+else:
+    render_shop()

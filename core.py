@@ -50,6 +50,17 @@ def connect():
     return psycopg2.connect(_database_url())
 
 
+
+def shop_catalog() -> list[dict]:
+    """Aftermarket parts shown on the storefront (in_stock only)."""
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT aftermarket_part_id, sku, title, material, price_usd, availability, "
+            "shaft_diameter_mm FROM aftermarket_parts WHERE in_stock "
+            "ORDER BY sku")
+        return [dict(r) for r in cur.fetchall()]
+
+
 def normalize(raw: str) -> str:
     """'nx58h5600ss/aa ' -> 'NX58H5600SS'. Strips spaces and the /AA-style suffix."""
     return raw.strip().upper().replace(" ", "").split("/")[0]
