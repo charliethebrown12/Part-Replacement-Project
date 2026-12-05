@@ -17,7 +17,7 @@ import streamlit as st
 
 import auth
 import core
-import shopify_store
+import stripe_checkout
 import theme
 
 st.set_page_config(page_title="AppliancePartMatch", page_icon=None, layout="wide")
@@ -54,29 +54,58 @@ with st.sidebar:
             st.caption("Sign in to open the review queue, dimensions, and metrics.")
 
 
-def _buy_controls(sku: str, availability: str, price_usd) -> None:
-    """Shopify checkout when the part is for sale and a product URL is configured."""
-    buy = shopify_store.buy_url_for_sku(sku)
-    if availability == "AVAILABLE" and price_usd is not None and buy:
-        st.markdown(f'<span class="apm-badge buy">In stock · ${float(price_usd):.2f}</span>',
-                    unsafe_allow_html=True)
-        st.link_button("Buy with Shopify", buy, type="primary")
-    elif availability == "AVAILABLE" and price_usd is not None:
-        st.metric("Price", f"${float(price_usd):.2f}")
-        st.caption("Shopify checkout is not connected yet. Add SHOPIFY_BUY_URL in secrets.")
+def _buy_controls(sku: str, availability: str, price_usd, *,
+                   stripe_price_id: str | None = None, stock_qty: int | None = None,
+                   key_prefix: str = "buy") -> None:
+    """Stripe Checkout when the part is for sale and a Price ID is configured."""
+    ready = (
+        availability == "AVAILABLE"
+        and price_usd is not None
+        and stripe_price_id
+        and stripe_checkout.configured()
+        and (stock_qty is None or int(stock_qty) > 0)
+    )
+    if availability == "AVAILABLE" and price_usd is not None:
+        st.markdown(
+            f'<span class="apm-badge buy">In stock · ${float(price_usd):.2f}</span>',
+            unsafe_allow_html=True)
+        if stock_qty is not None:
+            st.caption(f"{int(stock_qty)} left")
+        if ready:
+            if st.button("Buy with Stripe", type="primary", key=f"{key_prefix}_{sku}"):
+                try:
+                    url = stripe_checkout.create_checkout_session(
+                        sku=sku, stripe_price_id=stripe_price_id, quantity=1)
+                    st.session_state[f"checkout_url_{sku}"] = url
+                except Exception as exc:
+                    st.error("Could not start checkout. Try again in a moment.")
+                    print("Stripe error:", exc)
+            url = st.session_state.get(f"checkout_url_{sku}")
+            if url:
+                st.link_button("Continue to secure checkout", url, type="primary")
+                st.caption("You will pay on Stripe's hosted page. We never see your card number.")
+        elif not stripe_checkout.configured():
+            st.caption("Payments are not connected yet (missing STRIPE_SECRET_KEY).")
+        elif not stripe_price_id:
+            st.caption("This SKU has no stripe_price_id in the database yet.")
+        elif stock_qty is not None and int(stock_qty) <= 0:
+            st.warning("Sold out.")
+        else:
+            st.caption("Checkout is not ready for this part yet.")
     else:
         st.markdown('<span class="apm-badge soon">Coming soon</span>', unsafe_allow_html=True)
-        if buy:
-            st.link_button("View on Shopify", buy)
-        else:
-            st.caption("Checkout opens here once the part is priced and linked to Shopify.")
+        st.caption("Checkout opens here once the part is priced and marked available.")
 
 
 def render_shop():
+    if st.query_params.get("checkout") == "success":
+        st.success("Payment submitted on Stripe. We confirm the order when the webhook records it, then ship.")
+    elif st.query_params.get("checkout") == "cancelled":
+        st.info("Checkout cancelled. No charge was made.")
     st.markdown(
         '<div class="apm-hero"><h1>Solid metal knobs<br>for ranges that still run.</h1>'
         '<p class="lead">Check your model number, see whether our part is listed to fit, '
-        "then buy through Shopify when we open sales.</p></div>",
+        "then buy through Stripe Checkout when we open sales.</p></div>",
         unsafe_allow_html=True,
     )
     try:
@@ -103,12 +132,12 @@ def render_shop():
                 st.session_state["force_page"] = "Find a fit"
                 st.rerun()
         with right:
-            _buy_controls(product["sku"], product["availability"], product.get("price_usd"))
+            _buy_controls(product["sku"], product["availability"], product.get("price_usd"), stripe_price_id=product.get("stripe_price_id"), stock_qty=product.get("stock_qty"), key_prefix="shop")
         st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown(
         '<div class="apm-foot">Fitment claims marked unverified are research leads, not guarantees. '
-        "Check the model sticker on your appliance. Payments are processed by Shopify when checkout is enabled.</div>",
+        "Check the model sticker on your appliance. Payments are processed by Stripe when checkout is enabled.</div>",
         unsafe_allow_html=True,
     )
 
@@ -152,7 +181,7 @@ def render_find_a_part():
                          + ".")
                 st.caption(f"Material: {r['material']}  |  Evidence source: {r['source_type']}")
             with right:
-                _buy_controls(r["sku"], r.get("availability") or "COMING_SOON", r.get("price_usd"))
+                _buy_controls(r["sku"], r.get("availability") or "COMING_SOON", r.get("price_usd"), stripe_price_id=r.get("stripe_price_id"), stock_qty=r.get("stock_qty"), key_prefix=f"fit_{r['compatibility_id']}")
                 if r["verification_status"] == "HUMAN_VERIFIED":
                     st.markdown('<span class="apm-badge ok">Verified fit</span>', unsafe_allow_html=True)
                 else:

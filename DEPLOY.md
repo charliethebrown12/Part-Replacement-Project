@@ -55,19 +55,20 @@ The live app has two sidebar areas:
 - **Shop with us** — customer storefront (`Shop`, `Find a fit`)
 - **Staff tools** — Review queue, Dimensions, Pilot metrics (login required)
 
-## 6. Shopify (phase 1)
-Create a product in your Shopify admin for `APM-SS-473A`, then add to Streamlit secrets:
-
-```toml
-SHOPIFY_STORE_URL = "https://YOUR-STORE.myshopify.com"
-SHOPIFY_BUY_URL = "https://YOUR-STORE.myshopify.com/products/YOUR-PRODUCT-HANDLE"
-```
-
-Or map SKUs:
-
-```toml
-[SHOPIFY_PRODUCTS]
-APM-SS-473A = "https://YOUR-STORE.myshopify.com/products/YOUR-PRODUCT-HANDLE"
-```
-
-While `availability` is `COMING_SOON`, the storefront shows Coming soon (and a View on Shopify link if a URL is set). When you mark the part `AVAILABLE` and set a price, the **Buy with Shopify** button opens that URL for payment.
+## 6. Stripe Checkout
+1. Create a Stripe account and switch to **Test mode**.
+2. Create a Product + Price; copy the Price ID (`price_...`).
+3. Add to Streamlit secrets:
+   ```toml
+   STRIPE_SECRET_KEY = "sk_test_..."
+   APP_BASE_URL = "https://YOUR-APP.streamlit.app"
+   ```
+4. Link the SKU in Neon:
+   ```sql
+   UPDATE aftermarket_parts
+   SET stripe_price_id = 'price_...', price_usd = 29.99,
+       availability = 'AVAILABLE', stock_qty = 5
+   WHERE sku = 'APM-SS-473A';
+   ```
+5. Run the webhook receiver (separate from Streamlit) so paid orders decrement stock:
+   `python3 scripts/stripe_webhook.py` with `DATABASE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.

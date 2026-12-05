@@ -10,6 +10,7 @@
 
 DROP VIEW  IF EXISTS oem_canonical CASCADE;
 DROP TABLE IF EXISTS search_log         CASCADE;
+DROP TABLE IF EXISTS orders             CASCADE;
 DROP TABLE IF EXISTS part_dimensions    CASCADE;
 DROP TABLE IF EXISTS part_drawings      CASCADE;
 DROP TABLE IF EXISTS part_compatibility CASCADE;
@@ -48,6 +49,8 @@ CREATE TABLE aftermarket_parts (
     price_usd           NUMERIC(8,2) CHECK (price_usd >= 0),   -- NULL until priced
     availability        VARCHAR(20)  NOT NULL DEFAULT 'COMING_SOON'
         CHECK (availability IN ('COMING_SOON','AVAILABLE','DISCONTINUED')),
+    stripe_price_id     TEXT,
+    stock_qty           INT NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
     in_stock            BOOLEAN DEFAULT TRUE,
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -140,6 +143,22 @@ CREATE TABLE part_dimensions (
 
 CREATE INDEX idx_part_dimensions_oem ON part_dimensions (oem_part_id);
 CREATE INDEX idx_part_dimensions_aftermarket ON part_dimensions (aftermarket_part_id);
+
+CREATE TABLE orders (
+    order_id              SERIAL PRIMARY KEY,
+    stripe_session_id     TEXT NOT NULL UNIQUE,
+    stripe_payment_intent TEXT,
+    sku                   TEXT NOT NULL,
+    quantity              INT  NOT NULL DEFAULT 1 CHECK (quantity > 0),
+    amount_total_cents    INT,
+    currency              TEXT,
+    customer_email        TEXT,
+    status                TEXT NOT NULL DEFAULT 'paid'
+        CHECK (status IN ('paid', 'fulfilled', 'refunded', 'cancelled')),
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_orders_sku ON orders (sku);
 
 CREATE TABLE search_log (
     search_id        SERIAL PRIMARY KEY,

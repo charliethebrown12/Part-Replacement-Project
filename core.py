@@ -25,7 +25,7 @@ def _database_url() -> str:
 SEARCH_SQL = """
 SELECT a.brand, a.model_number, o.part_number AS matched_oem,
        canon.part_number AS canonical_oem, ap.sku, ap.title, ap.material,
-       ap.price_usd, ap.availability, pc.compatibility_id, pc.confidence_score,
+       ap.price_usd, ap.availability, ap.stripe_price_id, ap.stock_qty, pc.compatibility_id, pc.confidence_score,
        pc.verification_status, pc.source_type, pc.source_excerpt
 FROM part_compatibility pc
 JOIN appliances        a     ON a.appliance_id          = pc.appliance_id
@@ -51,12 +51,21 @@ def connect():
 
 
 
+def product_by_sku(sku: str) -> dict | None:
+    with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT aftermarket_part_id, sku, title, material, price_usd, availability, "
+            "stripe_price_id, stock_qty, in_stock FROM aftermarket_parts WHERE sku = %s", (sku,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
 def shop_catalog() -> list[dict]:
     """Aftermarket parts shown on the storefront (in_stock only)."""
     with closing(connect()) as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             "SELECT aftermarket_part_id, sku, title, material, price_usd, availability, "
-            "shaft_diameter_mm FROM aftermarket_parts WHERE in_stock "
+            "shaft_diameter_mm, stripe_price_id, stock_qty FROM aftermarket_parts WHERE in_stock "
             "ORDER BY sku")
         return [dict(r) for r in cur.fetchall()]
 
