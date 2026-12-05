@@ -2,8 +2,9 @@
 
 Secrets:
     STRIPE_SECRET_KEY = "sk_test_..."
-    STRIPE_WEBHOOK_SECRET = "whsec_..."   # used by scripts/stripe_webhook.py
-    APP_BASE_URL = "https://your-app.streamlit.app"  # no trailing slash
+    APP_BASE_URL or APP_URL = "https://your-app.streamlit.app"  # no trailing slash
+    STRIPE_AUTOMATIC_TAX = "true"   # after Tax is enabled in the Stripe Dashboard
+    STRIPE_WEBHOOK_SECRET = "whsec_..."   # scripts/stripe_webhook.py only
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ def configured() -> bool:
 
 
 def app_base_url() -> str:
-    return (_secret("APP_BASE_URL") or "http://localhost:8501").rstrip("/")
+    return (_secret("APP_BASE_URL") or _secret("APP_URL") or "http://localhost:8501").rstrip("/")
 
 
 def create_checkout_session(*, sku: str, stripe_price_id: str, quantity: int = 1,
@@ -57,10 +58,22 @@ def create_checkout_session(*, sku: str, stripe_price_id: str, quantity: int = 1
     }
     if customer_email:
         params["customer_email"] = customer_email
-    # Optional: set STRIPE_AUTOMATIC_TAX = "true" after enabling Stripe Tax in the Dashboard
-    if (_secret("STRIPE_AUTOMATIC_TAX") or "").lower() in ("1", "true", "yes"):
+    # Default on once Tax is activated; set STRIPE_AUTOMATIC_TAX=false to force off.
+    # Falls back without tax if Stripe Tax still needs a head-office address.
+    tax_flag = (_secret("STRIPE_AUTOMATIC_TAX") or "true").lower()
+    want_tax = tax_flag in ("1", "true", "yes")
+    if want_tax:
         params["automatic_tax"] = {"enabled": True}
-    session = stripe.checkout.Session.create(**params)
+    try:
+        session = stripe.checkout.Session.create(**params)
+    except stripe.error.InvalidRequestError as exc:
+        msg = str(exc)
+        if want_tax and ("automatic tax" in msg.lower() or "head office" in msg.lower()):
+            params.pop("automatic_tax", None)
+            session = stripe.checkout.Session.create(**params)
+            print("Stripe Tax skipped (configure head office address):", msg)
+        else:
+            raise
     if not session.url:
         raise RuntimeError("Stripe did not return a checkout URL.")
     return session.url

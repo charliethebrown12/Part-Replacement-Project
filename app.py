@@ -1,7 +1,7 @@
 """AppliancePartMatch web app.   Run:  streamlit run app.py
 
 Customer pages
-  Shop         - product storefront + Shopify checkout link when configured
+  Shop         - product storefront + Stripe Checkout when configured
   Find a fit   - search by model or OEM part number (logged)
 
 Staff pages (after login)
@@ -98,9 +98,33 @@ def _buy_controls(sku: str, availability: str, price_usd, *,
 
 
 def render_shop():
-    if st.query_params.get("checkout") == "success":
-        st.success("Payment submitted on Stripe. We confirm the order when the webhook records it, then ship.")
-    elif st.query_params.get("checkout") == "cancelled":
+    import stripe_orders
+    qp = st.query_params
+    status = qp.get("checkout") or qp.get("payment")
+    if status == "success":
+        sid = qp.get("session_id")
+        if sid:
+            try:
+                result = stripe_orders.confirm_checkout_session(sid)
+                if result["paid"]:
+                    msg = "Payment confirmed"
+                    if result.get("sku"):
+                        msg += f" for **{result['sku']}**"
+                    if result.get("amount_total") is not None:
+                        msg += f" (${result['amount_total']/100:.2f})"
+                    if result["recorded"]:
+                        msg += ". Order logged and stock updated."
+                    else:
+                        msg += ". Order was already recorded."
+                    st.success(msg)
+                else:
+                    st.warning("Stripe has not marked this session paid yet. Refresh in a moment.")
+            except Exception as exc:
+                st.error("Could not confirm payment with Stripe. Check the Payments page in your Stripe Dashboard.")
+                print("Checkout confirm error:", exc)
+        else:
+            st.success("Returned from Stripe Checkout. If you paid, the order will appear in Stripe and our orders table.")
+    elif status == "cancelled":
         st.info("Checkout cancelled. No charge was made.")
     st.markdown(
         '<div class="apm-hero"><h1>Solid metal knobs<br>for ranges that still run.</h1>'

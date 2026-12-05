@@ -14,49 +14,17 @@ from __future__ import annotations
 
 import os
 import sys
-from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import psycopg2
 import stripe
 
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import stripe_orders  # noqa: E402
+
 PORT = int(os.getenv("STRIPE_WEBHOOK_PORT", "4242"))
-
-
-def _db():
-    url = os.environ["DATABASE_URL"]
-    return psycopg2.connect(url)
-
-
-def record_paid_session(session: dict) -> None:
-    sku = (session.get("metadata") or {}).get("sku") or session.get("client_reference_id")
-    if not sku:
-        raise ValueError("Checkout session has no sku metadata.")
-    quantity = int((session.get("metadata") or {}).get("quantity") or 1)
-    session_id = session["id"]
-    with closing(_db()) as conn, conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO orders (stripe_session_id, stripe_payment_intent, sku, quantity, "
-            "amount_total_cents, currency, customer_email, status) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'paid') "
-            "ON CONFLICT (stripe_session_id) DO NOTHING",
-            (
-                session_id,
-                session.get("payment_intent"),
-                sku,
-                quantity,
-                session.get("amount_total"),
-                session.get("currency"),
-                (session.get("customer_details") or {}).get("email"),
-            ),
-        )
-        if cur.rowcount == 1:
-            cur.execute(
-                "UPDATE aftermarket_parts SET stock_qty = GREATEST(stock_qty - %s, 0) "
-                "WHERE sku = %s",
-                (quantity, sku),
-            )
-        conn.commit()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,7 +47,7 @@ class Handler(BaseHTTPRequestHandler):
             session = event["data"]["object"]
             if session.get("payment_status") == "paid" or session.get("status") == "complete":
                 try:
-                    record_paid_session(session)
+                    stripe_orders.record_paid_session(session)
                     print("Recorded order for", session.get("id"), session.get("metadata"))
                 except Exception as exc:
                     print("Order record failed:", exc, file=sys.stderr)
