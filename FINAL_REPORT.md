@@ -3,7 +3,7 @@
 **Author:** Charles Butler  
 **Course:** CS 452 — Database Modeling Concepts  
 **Repository:** [Part-Replacement-Project](https://github.com/charliethebrown12/Part-Replacement-Project)  
-**Demo:** [Paste your unlisted YouTube (or Drive) demo link here]
+**Demo:** [https://youtu.be/FUsUq-Q0glg](https://youtu.be/FUsUq-Q0glg)
 
 ## Project summary
 
@@ -82,13 +82,13 @@ I used AI assistants to help explore the schema, draft and revise SQL and applic
 
 ## Demo
 
-**Demo video/GIF:** [Paste the same public demo URL here].
+**Demo video/GIF:** [https://youtu.be/FUsUq-Q0glg](https://youtu.be/FUsUq-Q0glg).
 
-A local recording is available as `demo_recording.mp4` (about 100 seconds; gitignored because of size). Upload it as an unlisted YouTube video or a shared Drive file and paste that URL here and in the class post.
+A local copy is also kept as `demo_recording.mp4` (gitignored because of size).
 
 ## Class-channel post
 
-**Post URL:** [Add the link to the post in the class channel after posting].
+**Post URL:** [Class channel post (Teams)](https://teams.cloud.microsoft/l/message/19:b7a9fa30a7b445a086318d36000bc4af@thread.tacv2/1796784969172?tenantId=c6fc6e9b-51fb-48a8-b779-9ee564b40413&groupId=a934451f-d246-405c-b387-774fdd5b47c2&parentMessageId=1796784969172&teamName=CS%20452%20(Fall%202026)%20001&channelName=Report%20-%20Final%20Project&createdTime=1796784969172).
 
 Suggested post (ready to paste after you add the demo URL):
 
