@@ -143,21 +143,23 @@ def render_shop():
         return
 
     for product in catalog:
-        st.markdown('<div class="apm-product">', unsafe_allow_html=True)
-        left, right = st.columns([3, 2])
-        with left:
-            st.markdown(f'<div class="sku">{product["sku"]}</div>', unsafe_allow_html=True)
-            st.markdown(f'<h2>{product["title"]}</h2>', unsafe_allow_html=True)
-            st.write(f"Material: **{product['material']}**")
-            st.caption("Replace the OEM plastic knob with a machined metal part. "
-                       "Confirm fit with Find a fit before you buy.")
-            if st.button("Check whether it fits my range", key=f"goto_fit_{product['sku']}"):
-                st.session_state["nav_area"] = "customer"
-                st.session_state["force_page"] = "Find a fit"
-                st.rerun()
-        with right:
-            _buy_controls(product["sku"], product["availability"], product.get("price_usd"), stripe_price_id=product.get("stripe_price_id"), stock_qty=product.get("stock_qty"), key_prefix="shop")
-        st.markdown("</div>", unsafe_allow_html=True)
+        # Use Streamlit's bordered container — raw HTML wrappers leave an empty white bar.
+        with st.container(border=True):
+            left, right = st.columns([3, 2])
+            with left:
+                st.caption(product["sku"])
+                st.subheader(product["title"])
+                st.write(f"Material: **{product['material']}**")
+                st.caption("Replace the OEM plastic knob with a machined metal part. "
+                           "Confirm fit with Find a fit before you buy.")
+                if st.button("Check whether it fits my range", key=f"goto_fit_{product['sku']}"):
+                    st.session_state["nav_area"] = "customer"
+                    st.session_state["force_page"] = "Find a fit"
+                    st.rerun()
+            with right:
+                _buy_controls(product["sku"], product["availability"], product.get("price_usd"),
+                              stripe_price_id=product.get("stripe_price_id"),
+                              stock_qty=product.get("stock_qty"), key_prefix="shop")
 
     st.markdown(
         '<div class="apm-foot">Fitment claims marked unverified are research leads, not guarantees. '
